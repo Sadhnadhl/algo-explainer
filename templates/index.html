@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Algorithm Explainer</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --muted:#667085; --line:#d9dee7;
+          --accent:#2563eb; --ok:#15803d; --bad:#b42318; --badbg:#fef3f2; --okbg:#ecfdf3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12161c; --card:#1b212b; --ink:#e8ecf3; --muted:#98a2b3; --line:#2f3846;
+            --accent:#6ea0ff; --ok:#4ade80; --bad:#fda29b; --badbg:#3a1d1a; --okbg:#12301f; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,sans-serif; }
+  main { max-width:860px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { font-size:1.6rem; margin:0 0 4px; }
+  p.sub { margin:0 0 20px; color:var(--muted); }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  h2 { font-size:1rem; margin:0 0 10px; }
+  .step { display:inline-block; background:var(--accent); color:#fff; border-radius:999px;
+          width:1.5rem; height:1.5rem; text-align:center; font-size:.85rem; line-height:1.5rem; margin-right:6px; }
+  textarea, input[type=text], select { width:100%; padding:10px; border:1px solid var(--line); border-radius:8px;
+          background:var(--bg); color:var(--ink); font:inherit; }
+  textarea.code { font:14px/1.45 ui-monospace,Menlo,Consolas,monospace; min-height:190px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+  button { padding:9px 16px; border:1px solid var(--line); border-radius:8px; background:var(--card);
+           color:var(--ink); font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:wait; }
+  .msg { margin-top:10px; padding:10px 12px; border-radius:8px; white-space:pre-wrap; font-size:.95rem; }
+  .msg.bad { background:var(--badbg); color:var(--bad); }
+  .msg.ok { background:var(--okbg); color:var(--ok); }
+  .msg.info { background:var(--bg); color:var(--muted); }
+  .muted { color:var(--muted); font-size:.9rem; }
+  video { width:100%; border-radius:8px; background:#000; margin-top:10px; }
+  label.inline { display:flex; gap:6px; align-items:center; }
+  .grow { flex:1; min-width:180px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Algorithm Explainer</h1>
+  <p class="sub">Type a request, check the JSON plan, get an animated video.</p>
+
+  {% if problems %}
+  <div class="msg bad">Setup problem: {{ problems|join(' ') }}</div>
+  {% endif %}
+
+  <section>
+    <h2><span class="step">1</span>Ask in plain English</h2>
+    <input type="text" id="prompt" value="bubble sort 5 2 8 1" maxlength="500">
+    <div class="row">
+      <button class="primary" id="btnPlan">Make plan</button>
+      <span class="muted">
+        {% if has_ai %}Gemini is connected: free-form requests work.
+        {% else %}No Gemini key set: only simple requests work (e.g. "binary search for 7 in 1 3 5 7 9").{% endif %}
+      </span>
+    </div>
+    <div id="planMsg"></div>
+  </section>
+
+  <section>
+    <h2><span class="step">2</span>JSON plan <span class="muted">(edit by hand if you like)</span></h2>
+    <textarea class="code" id="json" spellcheck="false">{
+  "algorithm": "bubble_sort",
+  "array": [5, 2, 8, 1]
+}</textarea>
+    <div class="row">
+      <button id="btnValidate">Check JSON</button>
+      <button id="btnRepair">Ask AI to repair</button>
+      <label class="inline"><input type="checkbox" id="narrate"> Narration
+        {% if not has_kokoro %}<span class="muted">(Kokoro not installed)</span>{% endif %}</label>
+    </div>
+    <div id="jsonMsg"></div>
+  </section>
+
+  <section>
+    <h2><span class="step">3</span>Render video</h2>
+    <div class="row">
+      <div class="grow">
+        <select id="quality">
+          <option value="l">Quick preview (480p)</option>
+          <option value="m">Good quality (720p)</option>
+          <option value="h">Best quality (1080p, slow)</option>
+        </select>
+      </div>
+      <button class="primary" id="btnRender">Render video</button>
+    </div>
+    <div id="renderMsg"></div>
+    <video id="video" controls hidden></video>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const show = (id, text, kind) => { $(id).innerHTML = ""; if (!text) return;
+  const d = document.createElement("div"); d.className = "msg " + kind; d.textContent = text; $(id).appendChild(d); };
+const post = async (url, data) => {
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)});
+  return r.json();
+};
+const errorsText = errs => errs.map(e => "• " + e).join("\n");
+const pretty = plan => JSON.stringify(Object.fromEntries(Object.entries(plan).filter(([k, v]) => v !== null)), null, 2);
+
+function setPlan(plan) {
+  $("json").value = pretty(plan);
+  $("narrate").checked = !!plan.narrate;
+}
+
+// keep the checkbox and the JSON text in sync
+$("narrate").addEventListener("change", () => {
+  try { const p = JSON.parse($("json").value); p.narrate = $("narrate").checked; $("json").value = JSON.stringify(p, null, 2); }
+  catch (e) { show("jsonMsg", "Fix the JSON first, then toggle narration.", "bad"); }
+});
+
+$("btnPlan").onclick = async () => {
+  $("btnPlan").disabled = true; show("planMsg", "Thinking…", "info");
+  try {
+    const res = await post("/api/plan", {prompt: $("prompt").value});
+    if (res.ok) {
+      setPlan(res.plan);
+      show("planMsg", `Plan ready (${res.source}, ${res.attempts} attempt${res.attempts > 1 ? "s" : ""}` +
+        `${res.attempts > 1 ? " - the AI had to repair its first answer" : ""}).`, "ok");
+      show("jsonMsg", "", "info");
+    } else {
+      if (res.raw) $("json").value = res.raw;
+      show("planMsg", "Could not make a valid plan:\n" + errorsText(res.errors), "bad");
+    }
+  } catch (e) { show("planMsg", "Request failed: " + e, "bad"); }
+  $("btnPlan").disabled = false;
+};
+
+$("btnValidate").onclick = async () => {
+  const res = await post("/api/validate", {text: $("json").value});
+  if (res.ok) { setPlan(res.plan); show("jsonMsg", `Valid. The animation will have ${res.steps} steps.`, "ok"); }
+  else show("jsonMsg", "Problems found:\n" + errorsText(res.errors), "bad");
+};
+
+$("btnRepair").onclick = async () => {
+  $("btnRepair").disabled = true; show("jsonMsg", "Asking the AI to repair…", "info");
+  const res = await post("/api/repair", {text: $("json").value, request: $("prompt").value});
+  if (res.ok) { setPlan(res.plan); show("jsonMsg", res.attempts ? `Repaired in ${res.attempts} attempt(s).` : "Already valid.", "ok"); }
+  else show("jsonMsg", "Could not repair:\n" + errorsText(res.errors), "bad");
+  $("btnRepair").disabled = false;
+};
+
+$("btnRender").onclick = async () => {
+  let plan;
+  try { plan = JSON.parse($("json").value); } catch (e) { show("renderMsg", "The JSON is not valid yet. Press 'Check JSON'.", "bad"); return; }
+  $("btnRender").disabled = true; $("video").hidden = true; show("renderMsg", "Starting render…", "info");
+  const res = await post("/api/render", {plan, quality: $("quality").value});
+  if (!res.ok) { show("renderMsg", "Plan rejected:\n" + errorsText(res.errors), "bad"); $("btnRender").disabled = false; return; }
+  const poll = async () => {
+    const job = await (await fetch("/api/jobs/" + res.job)).json();
+    if (job.status === "done") {
+      $("video").src = job.video; $("video").hidden = false; $("video").load();
+      show("renderMsg", job.warnings.length ? errorsText(job.warnings) : "Done!", job.warnings.length ? "info" : "ok");
+      $("btnRender").disabled = false;
+    } else if (job.status === "error") {
+      show("renderMsg", job.error, "bad"); $("btnRender").disabled = false;
+    } else { show("renderMsg", job.status === "queued" ? "Waiting in line…" : "Rendering (this can take a minute)…", "info"); setTimeout(poll, 1500); }
+  };
+  poll();
+};
+</script>
+</body>
+</html>
